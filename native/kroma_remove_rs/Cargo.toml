@@ -1,0 +1,12 @@
+[package]
+name = "kroma_remove_rs"
+version = "0.1.0"
+edition = "2021"
+description = "On-device native Rust inpainting engine for KromaType V2 Remove Tool (multi-scale PatchMatch + structure-aware SSD + Poisson seamless blending + neural backend hook)."
+
+[lib]
+name = "kroma_remove_rs"
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"

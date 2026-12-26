@@ -1,0 +1,6 @@
+{
+  "name": "KromaType V2",
+  "description": "Mobile creative studio for importing, editing, composing, and exporting text, typography, Photoshop, and digital artwork assets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

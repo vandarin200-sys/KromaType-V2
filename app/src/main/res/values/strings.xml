@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">KromaType V2</string>
+    <string name="cd_import_asset">Import Photoshop asset or photo</string>
+    <string name="cd_export_document">Export PNG or PSD document</string>
+    <string name="cd_undo">Undo last operation</string>
+    <string name="cd_redo">Redo operation</string>
+    <string name="cd_compare_split">Toggle before and after split comparison</string>
+    <string name="cd_diff_heatmap">Toggle pixel diff heatmap overlay</string>
+    <string name="cd_layer_visibility">Toggle layer visibility</string>
+    <string name="cd_layer_mask">Toggle layer mask</string>
+    <string name="cd_layer_clip">Toggle clipping mask</string>
+    <string name="cd_add_layer">Add new layer</string>
+    <string name="cd_delete_layer">Delete selected layer</string>
+    <string name="cd_move_layer_up">Move layer up</string>
+    <string name="cd_move_layer_down">Move layer down</string>
+    <string name="cd_run_actions">Run action sequence</string>
+    <string name="cd_reset_curves">Reset curve to linear</string>
+    <string name="cd_collapse_drawer">Expand or collapse inspector drawer</string>
+    <string name="cd_sample_plate">Switch sample plate</string>
+</resources>

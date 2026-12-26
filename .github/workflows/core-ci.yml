@@ -1,0 +1,213 @@
+name: KromaType V2 Core CI (Rust, Legacy C++20 & Shaders)
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - "native/Cargo.toml"
+      - "native/kroma_core_rs/**"
+      - "native/kroma_remove_rs/**"
+      - "native/kroma_core/**"
+      - ".github/workflows/core-ci.yml"
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - "native/Cargo.toml"
+      - "native/kroma_core_rs/**"
+      - "native/kroma_remove_rs/**"
+      - "native/kroma_core/**"
+      - ".github/workflows/core-ci.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CORE_DIR: native/kroma_core
+  BUILD_DIR: build/core
+  SHADER_OUT: build/shaders
+
+jobs:
+  test-rust-core:
+    name: Rust Core Workspace Tests (kroma_core_rs & kroma_remove_rs)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and workspace target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            native/target/
+          key: rust-core-ci-${{ runner.os }}-${{ hashFiles('native/Cargo.toml', 'native/kroma_core_rs/**', 'native/kroma_remove_rs/**') }}
+          restore-keys: |
+            rust-core-ci-${{ runner.os }}-
+
+      - name: Run cargo test on unified Rust core workspace
+        run: cargo test --manifest-path native/Cargo.toml
+
+  build-and-test-core:
+    name: Build & Test (${{ matrix.os }} · ${{ matrix.compiler }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            compiler: gcc
+            cc: gcc
+            cxx: g++
+            build_type: Release
+          - os: ubuntu-latest
+            compiler: clang
+            cc: clang
+            cxx: clang++
+            build_type: Debug
+          - os: macos-latest
+            compiler: apple-clang
+            cc: clang
+            cxx: clang++
+            build_type: Release
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake \
+            ninja-build \
+            ccache \
+            zlib1g-dev \
+            glslang-tools \
+            spirv-tools \
+            clang
+          echo "CCACHE_DIR=${{ github.workspace }}/.ccache" >> "$GITHUB_ENV"
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew update
+          brew install cmake ninja ccache glslang spirv-tools zlib
+          echo "ZLIB_ROOT=$(brew --prefix zlib)" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=${{ github.workspace }}/.ccache" >> "$GITHUB_ENV"
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.os }}-${{ matrix.compiler }}-${{ matrix.build_type }}-${{ hashFiles('native/kroma_core/**') }}
+          restore-keys: |
+            ccache-${{ matrix.os }}-${{ matrix.compiler }}-${{ matrix.build_type }}-
+            ccache-${{ matrix.os }}-${{ matrix.compiler }}-
+
+      - name: Validate tool versions
+        run: |
+          cmake --version
+          ninja --version
+          ${{ matrix.cxx }} --version
+          glslangValidator --version
+          spirv-val --version
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            xcrun -sdk macosx metal --version
+          fi
+
+      - name: Compile & validate Vulkan GLSL shaders to SPIR-V
+        run: |
+          mkdir -p "${SHADER_OUT}/spv"
+          shopt -s nullglob
+          FRAG_FILES=("${CORE_DIR}"/shaders/*.frag)
+          if [ ${#FRAG_FILES[@]} -eq 0 ]; then
+            echo "::error::Tidak ada file shader Vulkan (*.frag) di ${CORE_DIR}/shaders/"
+            exit 1
+          fi
+          for frag in "${FRAG_FILES[@]}"; do
+            base="$(basename "${frag}")"
+            spv="${SHADER_OUT}/spv/${base}.spv"
+            echo "Compiling Vulkan shader: ${frag} -> ${spv}"
+            glslangValidator -V --target-env vulkan1.2 "${frag}" -o "${spv}"
+            spirv-val --target-env vulkan1.2 "${spv}"
+          done
+          ls -lh "${SHADER_OUT}/spv"
+
+      - name: Compile & validate Metal shaders (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "${SHADER_OUT}/metal"
+          shopt -s nullglob
+          METAL_FILES=("${CORE_DIR}"/shaders/*.metal)
+          if [ ${#METAL_FILES[@]} -eq 0 ]; then
+            echo "::error::Tidak ada file shader Metal (*.metal) di ${CORE_DIR}/shaders/"
+            exit 1
+          fi
+          AIR_FILES=()
+          for msl in "${METAL_FILES[@]}"; do
+            base="$(basename "${msl}" .metal)"
+            air="${SHADER_OUT}/metal/${base}.air"
+            echo "Compiling Metal shader: ${msl} -> ${air}"
+            xcrun -sdk macosx metal -std=metal3.0 -Wall -Wextra -c "${msl}" -o "${air}"
+            AIR_FILES+=("${air}")
+          done
+          xcrun -sdk macosx metallib "${AIR_FILES[@]}" -o "${SHADER_OUT}/metal/kroma_shaders.metallib"
+          ls -lh "${SHADER_OUT}/metal"
+
+      - name: Configure C++20 Core Engine (CMake + Ninja)
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          cmake -S "${CORE_DIR}" -B "${BUILD_DIR}" -G Ninja \
+            -DCMAKE_BUILD_TYPE="${{ matrix.build_type }}" \
+            -DCMAKE_CXX_STANDARD=20 \
+            -DCMAKE_CXX_STANDARD_REQUIRED=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DKROMA_BUILD_TESTS=ON \
+            ${ZLIB_ROOT:+-DZLIB_ROOT="${ZLIB_ROOT}"}
+
+      - name: Build C++20 Core Engine
+        run: cmake --build "${BUILD_DIR}" --config "${{ matrix.build_type }}" --parallel
+
+      - name: Run parser unit tests (PSD, ASL, ATN) & golden_diff_harness via ctest
+        run: |
+          ctest --test-dir "${BUILD_DIR}" \
+            --output-on-failure \
+            --verbose \
+            -R "(psd|asl|atn|golden_diff)"
+
+      - name: Run full ctest suite
+        run: |
+          ctest --test-dir "${BUILD_DIR}" \
+            --output-on-failure \
+            --output-junit "${BUILD_DIR}/ctest-results.xml"
+
+      - name: Show ccache stats
+        if: always()
+        run: ccache -s || true
+
+      - name: Upload build, shader & test artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kroma-core-${{ matrix.os }}-${{ matrix.compiler }}-${{ matrix.build_type }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            ${{ env.SHADER_OUT }}/**
+            ${{ env.BUILD_DIR }}/compile_commands.json
+            ${{ env.BUILD_DIR }}/ctest-results.xml
+            ${{ env.BUILD_DIR }}/Testing/**
+            ${{ env.BUILD_DIR }}/*.ppm
+            ${{ env.BUILD_DIR }}/**/*.ppm

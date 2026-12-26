@@ -1,0 +1,238 @@
+name: KromaType V2 Android Build
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JAVA_VERSION: "21"
+  ANDROID_COMPILE_SDK: "37.0"
+  ANDROID_BUILD_TOOLS: "37.0.0"
+  ANDROID_NDK_VERSION: "27.2.12479018"
+
+jobs:
+  build-android:
+    name: Build Debug APK & Optional Release AAB
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Gradle with built-in caching
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+
+      - name: Resolve Android SDK & NDK paths
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          NDK_DIR=""
+          if [ -d "${SDK_ROOT}/ndk/${ANDROID_NDK_VERSION}" ]; then
+            NDK_DIR="${SDK_ROOT}/ndk/${ANDROID_NDK_VERSION}"
+          elif [ -n "${ANDROID_NDK_ROOT:-}" ] && [ -d "${ANDROID_NDK_ROOT}" ]; then
+            NDK_DIR="${ANDROID_NDK_ROOT}"
+          elif [ -n "${ANDROID_NDK_HOME:-}" ] && [ -d "${ANDROID_NDK_HOME}" ]; then
+            NDK_DIR="${ANDROID_NDK_HOME}"
+          fi
+
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+
+          if [ -n "${NDK_DIR}" ]; then
+            RESOLVED_NDK_VER="$(basename "${NDK_DIR}")"
+            echo "ANDROID_NDK_VERSION=${RESOLVED_NDK_VER}" >> "$GITHUB_ENV"
+            echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+            echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "$GITHUB_ENV"
+            echo "Using pre-installed NDK ${RESOLVED_NDK_VER} at ${NDK_DIR}"
+          else
+            NDK_DIR="${SDK_ROOT}/ndk/${ANDROID_NDK_VERSION}"
+            echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+            echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "$GITHUB_ENV"
+            echo "Will install NDK ${ANDROID_NDK_VERSION} at ${NDK_DIR}"
+          fi
+
+      - name: Cache Android SDK packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/build-cache
+            ${{ env.ANDROID_HOME }}/platforms/android-${{ env.ANDROID_COMPILE_SDK }}
+            ${{ env.ANDROID_HOME }}/cmake/3.22.1
+          key: android-sdk-${{ runner.os }}-api${{ env.ANDROID_COMPILE_SDK }}-ndk${{ env.ANDROID_NDK_VERSION }}
+          restore-keys: |
+            android-sdk-${{ runner.os }}-api${{ env.ANDROID_COMPILE_SDK }}-
+            android-sdk-${{ runner.os }}-
+
+      - name: Ensure Android SDK platform, CMake & NDK are installed
+        run: |
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          { yes || true; } | "${SDKMANAGER}" --licenses > /dev/null 2>&1 || true
+          PACKAGES=(
+            "platform-tools"
+            "build-tools;${ANDROID_BUILD_TOOLS}"
+            "platforms;android-${ANDROID_COMPILE_SDK}"
+            "cmake;3.22.1"
+          )
+          if [ ! -d "${ANDROID_NDK_HOME}" ]; then
+            PACKAGES+=("ndk;${ANDROID_NDK_VERSION}")
+          fi
+          if ! "${SDKMANAGER}" "${PACKAGES[@]}"; then
+            echo "::notice::Mencoba ulang instalasi SDK melalui channel preview (channel=3)..."
+            "${SDKMANAGER}" --channel=3 "${PACKAGES[@]}"
+          fi
+          test -d "${ANDROID_NDK_HOME}"
+
+      - name: Restore debug keystore (matches app/build.gradle.kts debugConfig)
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=KromaType V2,C=ID"
+            fi
+          fi
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x ./gradlew
+
+      - name: Set up Rust toolchain for Android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Cache Cargo registry and Rust workspace artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            native/target/
+          key: rust-kroma-workspace-${{ runner.os }}-${{ hashFiles('native/Cargo.toml', 'native/kroma_core_rs/Cargo.toml', 'native/kroma_core_rs/src/**', 'native/kroma_remove_rs/Cargo.toml', 'native/kroma_remove_rs/src/**') }}
+          restore-keys: |
+            rust-kroma-workspace-${{ runner.os }}-
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Run Rust workspace unit tests (kroma_core_rs & kroma_remove_rs)
+        run: cargo test --manifest-path native/Cargo.toml
+
+      - name: Build Rust native libraries (libkroma_core_rs.so & libkroma_remove_rs.so)
+        working-directory: native
+        run: |
+          echo "Building Rust workspace with ANDROID_NDK_HOME=${ANDROID_NDK_HOME} (ANDROID_NDK_ROOT=${ANDROID_NDK_ROOT})"
+          test -d "${ANDROID_NDK_HOME}"
+          mkdir -p "${GITHUB_WORKSPACE}/app/src/main/jniLibs"
+          cargo ndk \
+            -t arm64-v8a \
+            -t armeabi-v7a \
+            -t x86_64 \
+            -o "${GITHUB_WORKSPACE}/app/src/main/jniLibs" \
+            build --release -p kroma_core_rs -p kroma_remove_rs
+
+      - name: Run JVM unit tests (KromaEngineTest, TextManagementTest & ResourceEfficiencyTest)
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.KromaEngineTest" --tests "com.example.TextManagementTest" --tests "com.example.ResourceEfficiencyTest" --stacktrace --no-daemon
+
+      - name: Build Debug APK (with unified Rust libkroma_core_rs.so & libkroma_remove_rs.so)
+        run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
+
+      - name: Verify Rust native libraries are packaged in APK
+        run: |
+          APK_PATH="$(ls app/build/outputs/apk/debug/*.apk | head -n 1)"
+          echo "Inspecting native libs in ${APK_PATH}:"
+          unzip -l "${APK_PATH}" | grep -E "libkroma_(core_rs|remove_rs)\.so"
+          unzip -l "${APK_PATH}" | grep -q "libkroma_core_rs.so"
+          unzip -l "${APK_PATH}" | grep -q "libkroma_remove_rs.so"
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kromareverse-android-debug-apk
+          retention-days: 14
+          if-no-files-found: error
+          path: app/build/outputs/apk/debug/*.apk
+
+      # ------------------------------------------------------------------
+      # Optional Release AAB signing
+      # Isi secrets berikut di GitHub: Settings -> Secrets and variables -> Actions
+      #   - ANDROID_KEYSTORE_BASE64 : hasil `base64 -w0 my-upload-key.jks`
+      #   - ANDROID_STORE_PASSWORD  : password file keystore .jks
+      #   - ANDROID_KEY_PASSWORD    : password key alias "upload"
+      #   (keyAlias di app/build.gradle.kts ditetapkan ke "upload")
+      # ------------------------------------------------------------------
+      - name: Check Android release signing secrets
+        id: release_signing
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PW: ${{ secrets.ANDROID_STORE_PASSWORD != '' }}
+          HAS_KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          if [ "$HAS_KEYSTORE" = "true" ] && [ "$HAS_STORE_PW" = "true" ] && [ "$HAS_KEY_PW" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release AAB dilewati karena ANDROID_KEYSTORE_BASE64 / ANDROID_STORE_PASSWORD / ANDROID_KEY_PASSWORD belum diisi di GitHub Secrets."
+          fi
+
+      - name: Decode release keystore
+        if: steps.release_signing.outputs.enabled == 'true' && github.event_name != 'pull_request'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo -n "$ANDROID_KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/my-upload-key.jks"
+          echo "KEYSTORE_PATH=${RUNNER_TEMP}/my-upload-key.jks" >> "$GITHUB_ENV"
+
+      - name: Build Signed Release AAB
+        if: steps.release_signing.outputs.enabled == 'true' && github.event_name != 'pull_request'
+        env:
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew :app:bundleRelease --stacktrace --no-daemon
+
+      - name: Upload Release AAB artifact
+        if: steps.release_signing.outputs.enabled == 'true' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kromareverse-android-release-aab
+          retention-days: 30
+          if-no-files-found: error
+          path: app/build/outputs/bundle/release/*.aab
+
+      - name: Cleanup release keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/my-upload-key.jks"
+
+      - name: Upload unit test report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kromareverse-android-test-reports
+          retention-days: 7
+          if-no-files-found: ignore
+          path: app/build/reports/tests/**

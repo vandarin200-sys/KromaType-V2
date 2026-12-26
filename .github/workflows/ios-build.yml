@@ -1,0 +1,233 @@
+name: KromaType V2 iOS Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IOS_WORKSPACE: ios/KromaReverse.xcworkspace
+  IOS_PROJECT: ios/KromaReverse.xcodeproj
+  IOS_SCHEME: KromaReverse
+  DERIVED_DATA: build/ios/DerivedData
+  SIMULATOR_DESTINATION: generic/platform=iOS Simulator
+  DEVICE_DESTINATION: generic/platform=iOS
+
+jobs:
+  build-ios-simulator:
+    name: Build iOS Simulator (Unsigned)
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest stable Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Show Xcode & SDK versions
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+
+      - name: Validate Metal shaders for iOS Simulator SDK
+        run: |
+          mkdir -p build/ios/shaders
+          shopt -s nullglob
+          METAL_FILES=(native/kroma_core/shaders/*.metal)
+          if [ ${#METAL_FILES[@]} -eq 0 ]; then
+            echo "::error::Tidak ada file shader Metal di native/kroma_core/shaders/"
+            exit 1
+          fi
+          AIR_FILES=()
+          for msl in "${METAL_FILES[@]}"; do
+            base="$(basename "${msl}" .metal)"
+            air="build/ios/shaders/${base}.air"
+            xcrun -sdk iphonesimulator metal -std=metal3.0 -Wall -c "${msl}" -o "${air}"
+            AIR_FILES+=("${air}")
+          done
+          xcrun -sdk iphonesimulator metallib "${AIR_FILES[@]}" -o build/ios/shaders/kroma_ios_sim.metallib
+
+      - name: Check Xcode project presence
+        id: xcode_check
+        run: |
+          if [ -d "${IOS_WORKSPACE}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "flag=-workspace" >> "$GITHUB_OUTPUT"
+            echo "path=${IOS_WORKSPACE}" >> "$GITHUB_OUTPUT"
+          elif [ -d "${IOS_PROJECT}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "flag=-project" >> "$GITHUB_OUTPUT"
+            echo "path=${IOS_PROJECT}" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Project Xcode belum ditemukan di ${IOS_WORKSPACE} atau ${IOS_PROJECT}. Validasi Metal shader tetap dijalankan; build Simulator dilewati."
+          fi
+
+      - name: Cache SwiftPM & DerivedData
+        if: steps.xcode_check.outputs.present == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Developer/Xcode/DerivedData/ModuleCache.noindex
+            ${{ env.DERIVED_DATA }}/SourcePackages
+          key: ios-spm-${{ runner.os }}-${{ hashFiles('ios/**/Package.resolved', 'ios/**/*.pbxproj') }}
+          restore-keys: |
+            ios-spm-${{ runner.os }}-
+
+      - name: Build iOS app for Simulator (CODE_SIGNING_ALLOWED=NO)
+        if: steps.xcode_check.outputs.present == 'true'
+        run: |
+          xcodebuild "${{ steps.xcode_check.outputs.flag }}" "${{ steps.xcode_check.outputs.path }}" \
+            -scheme "${IOS_SCHEME}" \
+            -configuration Debug \
+            -destination "${SIMULATOR_DESTINATION}" \
+            -derivedDataPath "${DERIVED_DATA}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO \
+            build
+
+      - name: Upload iOS Simulator .app & Metal shader artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kromareverse-ios-simulator
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            ${{ env.DERIVED_DATA }}/Build/Products/Debug-iphonesimulator/*.app
+            build/ios/shaders/kroma_ios_sim.metallib
+
+  # ------------------------------------------------------------------
+  # Job terpisah untuk Archive & Signed IPA (hanya jalan jika secrets diisi)
+  # Isi secrets berikut di GitHub: Settings -> Secrets and variables -> Actions
+  #   - IOS_BUILD_CERTIFICATE_BASE64 : file .p12 sertifikat Apple Distribution (base64)
+  #   - IOS_P12_PASSWORD             : password file .p12
+  #   - IOS_PROVISIONING_PROFILE_BASE64 : file .mobileprovision (base64)
+  #   - IOS_KEYCHAIN_PASSWORD        : password acak untuk keychain sementara di runner
+  #   - IOS_EXPORT_OPTIONS_PLIST_BASE64 : file ExportOptions.plist (base64)
+  #   - IOS_TEAM_ID                  : Apple Developer Team ID (10 karakter)
+  # ------------------------------------------------------------------
+  archive-ios-signed:
+    name: Archive & Export Signed IPA (Optional)
+    runs-on: macos-latest
+    needs: build-ios-simulator
+    if: github.event_name != 'pull_request'
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Xcode project & iOS signing secrets
+        id: ios_signing
+        env:
+          HAS_CERT: ${{ secrets.IOS_BUILD_CERTIFICATE_BASE64 != '' }}
+          HAS_P12_PW: ${{ secrets.IOS_P12_PASSWORD != '' }}
+          HAS_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 != '' }}
+          HAS_KEYCHAIN_PW: ${{ secrets.IOS_KEYCHAIN_PASSWORD != '' }}
+          HAS_EXPORT_PLIST: ${{ secrets.IOS_EXPORT_OPTIONS_PLIST_BASE64 != '' }}
+          HAS_TEAM_ID: ${{ secrets.IOS_TEAM_ID != '' }}
+        run: |
+          HAS_XCODE="false"
+          if [ -d "${IOS_WORKSPACE}" ]; then
+            HAS_XCODE="true"
+            echo "flag=-workspace" >> "$GITHUB_OUTPUT"
+            echo "path=${IOS_WORKSPACE}" >> "$GITHUB_OUTPUT"
+          elif [ -d "${IOS_PROJECT}" ]; then
+            HAS_XCODE="true"
+            echo "flag=-project" >> "$GITHUB_OUTPUT"
+            echo "path=${IOS_PROJECT}" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ "$HAS_XCODE" != "true" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Signed IPA dilewati karena project Xcode belum ada di ${IOS_WORKSPACE} atau ${IOS_PROJECT}."
+          elif [ "$HAS_CERT" = "true" ] && [ "$HAS_P12_PW" = "true" ] && [ "$HAS_PROFILE" = "true" ] && \
+               [ "$HAS_KEYCHAIN_PW" = "true" ] && [ "$HAS_EXPORT_PLIST" = "true" ] && [ "$HAS_TEAM_ID" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Signed IPA dilewati karena secrets signing iOS belum lengkap di GitHub Secrets."
+          fi
+
+      - name: Select latest stable Xcode
+        if: steps.ios_signing.outputs.enabled == 'true'
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Install Apple certificate & provisioning profile
+        if: steps.ios_signing.outputs.enabled == 'true'
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.IOS_BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.IOS_KEYCHAIN_PASSWORD }}
+          EXPORT_OPTIONS_PLIST_BASE64: ${{ secrets.IOS_EXPORT_OPTIONS_PLIST_BASE64 }}
+        run: |
+          CERTIFICATE_PATH="${RUNNER_TEMP}/build_certificate.p12"
+          PP_PATH="${RUNNER_TEMP}/build_pp.mobileprovision"
+          KEYCHAIN_PATH="${RUNNER_TEMP}/app-signing.keychain-db"
+
+          echo -n "$BUILD_CERTIFICATE_BASE64" | base64 -d -o "$CERTIFICATE_PATH"
+          echo -n "$BUILD_PROVISION_PROFILE_BASE64" | base64 -d -o "$PP_PATH"
+          echo -n "$EXPORT_OPTIONS_PLIST_BASE64" | base64 -d -o "${RUNNER_TEMP}/ExportOptions.plist"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          security import "$CERTIFICATE_PATH" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          cp "$PP_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/
+
+      - name: Archive & export IPA
+        if: steps.ios_signing.outputs.enabled == 'true'
+        env:
+          DEVELOPMENT_TEAM: ${{ secrets.IOS_TEAM_ID }}
+        run: |
+          xcodebuild "${{ steps.ios_signing.outputs.flag }}" "${{ steps.ios_signing.outputs.path }}" \
+            -scheme "${IOS_SCHEME}" \
+            -configuration Release \
+            -destination "${DEVICE_DESTINATION}" \
+            -archivePath "${RUNNER_TEMP}/KromaReverse.xcarchive" \
+            DEVELOPMENT_TEAM="${DEVELOPMENT_TEAM}" \
+            archive
+
+          xcodebuild -exportArchive \
+            -archivePath "${RUNNER_TEMP}/KromaReverse.xcarchive" \
+            -exportOptionsPlist "${RUNNER_TEMP}/ExportOptions.plist" \
+            -exportPath build/ios/ipa
+
+      - name: Upload signed IPA artifact
+        if: steps.ios_signing.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kromareverse-ios-signed-ipa
+          retention-days: 30
+          if-no-files-found: error
+          path: build/ios/ipa/*.ipa
+
+      - name: Cleanup keychain & signing files
+        if: always()
+        run: |
+          security delete-keychain "${RUNNER_TEMP}/app-signing.keychain-db" || true
+          rm -f "${RUNNER_TEMP}/build_certificate.p12" \
+                "${RUNNER_TEMP}/build_pp.mobileprovision" \
+                "${RUNNER_TEMP}/ExportOptions.plist" \
+                "${RUNNER_TEMP}/KromaReverse.xcarchive"

@@ -1,0 +1,12 @@
+[package]
+name = "kroma_core_rs"
+version = "1.0.0"
+edition = "2021"
+description = "Unified native Rust core engine for KromaType V2 (28 blend modes, Blend-If, adjustments/3D-LUT, histogram, studio filters, selection/perspective/flood-fill, brush stabilizer, PSD PackBits/DiffValidator, and TypeR-inspired text script parser)."
+
+[lib]
+name = "kroma_core_rs"
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"

@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "kroma_core_rs",
+    "kroma_remove_rs",
+]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+# Optional ultra-compact profile for size-constrained APK/AAB builds:
+#   cargo ndk ... build --profile release-size
+[profile.release-size]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
