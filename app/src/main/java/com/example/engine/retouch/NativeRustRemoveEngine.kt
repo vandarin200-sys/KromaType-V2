@@ -4,9 +4,9 @@ package com.example.engine.retouch
  * JNI bridge to the native Rust intelligent Remove / Inpainting engine (`native/kroma_remove_rs/`).
  *
  * When `libkroma_remove_rs.so` is bundled into the APK (cross-compiled via `cargo-ndk` in GitHub Actions),
- * [PatchRemoveEngine] delegates hole reconstruction directly to the Rust multi-scale PatchMatch +
- * gradient-guided SSD + Poisson seamless blending engine (with a clean `NeuralInpaintBackend` hook
- * for quantized on-device neural weights). On JVM tests or builds without the `.so`, [isLoaded] is
+ * [PatchRemoveEngine] delegates hole reconstruction directly to the Rust multi-scale PatchMatch /
+ * harmonic fill engine (with a `NeuralInpaintBackend` hook for on-device neural weights).
+ * On JVM tests or builds without the `.so`, [isLoaded] is
  * `false` and [PatchRemoveEngine] seamlessly falls back to pure-Kotlin [ContourImagineEngine].
  */
 object NativeRustRemoveEngine {

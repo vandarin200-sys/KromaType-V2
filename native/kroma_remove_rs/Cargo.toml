@@ -2,7 +2,7 @@
 name = "kroma_remove_rs"
 version = "0.1.0"
 edition = "2021"
-description = "On-device native Rust inpainting engine for KromaType V2 Remove Tool (multi-scale PatchMatch + structure-aware SSD + Poisson seamless blending + neural backend hook)."
+description = "On-device native Rust inpainting engine for KromaType V2 Remove Tool (multi-scale PatchMatch + harmonic fill + neural backend hook)."
 
 [lib]
 name = "kroma_remove_rs"

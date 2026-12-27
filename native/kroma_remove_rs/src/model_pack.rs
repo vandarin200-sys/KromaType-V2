@@ -2,8 +2,7 @@
 //!
 //! Enables loading optional user-trained or bundled offline neural inpainting weights
 //! from app-private storage (`.krm` format) with strict bounds, magic-header, and finite-value
-//! validation. When no `.krm` model is loaded, the engine seamlessly uses the built-in
-//! self-supervised local neural inpainter (`local_ai`) + PatchMatch + Poisson pipeline.
+//! validation. When no `.krm` model is loaded, the engine uses [`crate::patchmatch`].
 //!
 //! Binary format `KRM1` (little-endian):
 //! - `[0..4]`   magic `b"KRM1"`
