@@ -156,24 +156,17 @@ jobs:
             -o "${GITHUB_WORKSPACE}/app/src/main/jniLibs" \
             build --release -p kroma_core_rs -p kroma_remove_rs
 
-      - name: Cache LaMa model
-        uses: actions/cache@v4
-        with:
-          path: app/src/main/assets/models
-          key: lama-fp32-1faef5301d78
-
-      - name: Download and verify LaMa model (bundled into the APK)
+      - name: Verify the LaMa model the app downloads (not bundled into the APK)
         run: |
-          MODEL=app/src/main/assets/models/lama_fp32.onnx
-          mkdir -p "$(dirname "$MODEL")"
-          [ -f "$MODEL" ] || curl -fL --retry 3 -o "$MODEL" https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx
+          MODEL="$RUNNER_TEMP/lama_fp32.onnx"
+          curl -fL --retry 3 -o "$MODEL" https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx
           echo "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6  $MODEL" | sha256sum -c -
           python3 -m venv "$RUNNER_TEMP/lama"
           "$RUNNER_TEMP/lama/bin/pip" install -q numpy onnxruntime
           "$RUNNER_TEMP/lama/bin/python" scripts/verify_lama.py "$MODEL"
 
       - name: Run JVM unit tests (KromaEngineTest, TextManagementTest & ResourceEfficiencyTest)
-        run: ./gradlew :app:testDebugUnitTest --tests "com.example.KromaEngineTest" --tests "com.example.TextManagementTest" --tests "com.example.ResourceEfficiencyTest" --stacktrace --no-daemon
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.KromaEngineTest" --tests "com.example.TextManagementTest" --tests "com.example.ResourceEfficiencyTest" --tests "com.example.LamaModelStoreTest" --stacktrace --no-daemon
 
       - name: Build Debug APK (with unified Rust libkroma_core_rs.so & libkroma_remove_rs.so)
         run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
@@ -185,6 +178,8 @@ jobs:
           unzip -l "${APK_PATH}" | grep -E "libkroma_(core_rs|remove_rs)\.so"
           unzip -l "${APK_PATH}" | grep -q "libkroma_core_rs.so"
           unzip -l "${APK_PATH}" | grep -q "libkroma_remove_rs.so"
+          if unzip -l "${APK_PATH}" | grep -q "\.onnx"; then echo "Model must not be in the APK"; exit 1; fi
+          echo "APK bytes: $(stat -c %s "${APK_PATH}")"
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4

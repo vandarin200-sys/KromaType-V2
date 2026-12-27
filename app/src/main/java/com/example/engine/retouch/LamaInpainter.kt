@@ -6,7 +6,6 @@ import ai.onnxruntime.OrtSession
 import android.app.ActivityManager
 import android.content.Context
 import android.util.Log
-import java.io.File
 import java.nio.FloatBuffer
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -16,12 +15,11 @@ import kotlin.math.min
 /**
  * Offline generative fill with the LaMa model (Apache-2.0, ONNX export by Carve, fixed 512x512).
  *
- * The model file is not stored in git. CI downloads it into `assets/models/` before building.
- * Without it (or without enough free memory) [fill] returns false and the Rust engine is used.
+ * The model is not part of the APK; [LamaModelStore] downloads it on request. Without it
+ * (or without enough free memory) [fill] returns false and the Rust engine is used.
  */
 object LamaInpainter {
     private const val TAG = "LamaInpainter"
-    private const val ASSET = "models/lama_fp32.onnx"
     private const val SIZE = 512
 
     /** Conservative estimate of the free RAM needed to run the fp32 model. */
@@ -38,12 +36,11 @@ object LamaInpainter {
 
     fun init(context: Context) {
         appContext = context.applicationContext
+        LamaModelStore.init(context.applicationContext)
     }
 
-    val isAvailable: Boolean by lazy {
-        val context = appContext ?: return@lazy false
-        runCatching { context.assets.open(ASSET).close() }.isSuccess
-    }
+    val isAvailable: Boolean
+        get() = LamaModelStore.model != null
 
     @Synchronized
     fun release() {
@@ -51,18 +48,9 @@ object LamaInpainter {
         session = null
     }
 
-    private fun openSession(context: Context): OrtSession {
+    private fun openSession(): OrtSession {
         session?.let { return it }
-        // ONNX Runtime needs a real file; loading 200 MB into the Java heap would run out of memory.
-        val model = File(context.noBackupFilesDir, "lama_fp32.onnx")
-        val expected = context.assets.openFd(ASSET).use { it.length }
-        if (model.length() != expected) {
-            val partial = File(model.path + ".part")
-            context.assets.open(ASSET).use { input ->
-                partial.outputStream().use { input.copyTo(it, 1 shl 16) }
-            }
-            check(partial.renameTo(model)) { "Cannot store the model" }
-        }
+        val model = checkNotNull(LamaModelStore.model) { "Model is not installed" }
         val options = OrtSession.SessionOptions().apply {
             setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(1, 4))
         }
@@ -74,7 +62,11 @@ object LamaInpainter {
     fun fill(w: Int, h: Int, hole: BooleanArray, colR: IntArray, colG: IntArray, colB: IntArray): Boolean {
         lastSkipReason = null
         val context = appContext
-        if (context == null || !isAvailable) return false
+        if (context == null) return false
+        if (!isAvailable) {
+            lastSkipReason = "model AI belum diunduh, lihat Pengaturan"
+            return false
+        }
 
         var minX = w
         var minY = h
@@ -135,7 +127,7 @@ object LamaInpainter {
                 image[2 * SIZE * SIZE + o] = 0f
             }
 
-            val output = run(openSession(context), image, mask)
+            val output = run(openSession(), image, mask)
             val planes = arrayOf(colR, colG, colB)
             for (y in minY..maxY) {
                 val v = ((y - top + 0.5f) / scale - 0.5f).coerceIn(0f, SIZE - 1f)

@@ -152,6 +152,8 @@ fun AppSettingsSheet(
                 )
             }
 
+            LamaModelSection()
+
             // Section 1: Move & Reorder Tools between Top Toolbar and Bottom Toolbar
             ToolbarLayoutEditorSection(
                 config = toolVisibility,
