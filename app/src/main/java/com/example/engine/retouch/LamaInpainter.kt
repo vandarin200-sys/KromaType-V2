@@ -73,8 +73,8 @@ object LamaInpainter {
         session?.let { return it }
         val model = checkNotNull(LamaModelStore.model) { "Model is not installed" }
         val options = OrtSession.SessionOptions().apply {
-            // Use a small CPU pool on mobile; full graph optimization reduces inference overhead.
-            setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
+            // Keep CPU workers bounded on mobile to reduce contention with UI/render threads.
+            setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(1, 2))
             setInterOpNumThreads(1)
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         }
