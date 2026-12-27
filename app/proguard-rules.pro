@@ -20,3 +20,6 @@
 -keepattributes Signature,InnerClasses,EnclosingMethod
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# ONNX Runtime is accessed through JNI.
+-keep class ai.onnxruntime.** { *; }

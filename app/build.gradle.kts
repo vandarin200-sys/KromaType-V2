@@ -64,6 +64,8 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  // Keep the LaMa model uncompressed so its size can be read and it copies quickly.
+  androidResources { noCompress += "onnx" }
   // Unified native runtime is now pure Rust (`libkroma_core_rs.so` + `libkroma_remove_rs.so`).
   // Legacy C++20 (`src/main/cpp/kroma_native.cpp`) is disabled by default and only compiled
   // if explicitly requested with `-PenableNativeCpp=true`.
@@ -147,6 +149,7 @@ dependencies {
   // implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
+  implementation("com.microsoft.onnxruntime:onnxruntime-android:1.27.0")
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)

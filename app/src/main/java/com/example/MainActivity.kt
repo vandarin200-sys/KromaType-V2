@@ -181,6 +181,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val launchStartMs = SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
+        com.example.engine.retouch.LamaInpainter.init(this)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)

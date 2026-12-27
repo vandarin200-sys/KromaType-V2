@@ -59,6 +59,12 @@ object PatchRemoveEngine {
         val analysis: NeighborAnalysis
     )
 
+    /** Extra pixels around the mask. The generative model benefits from a wider view. */
+    private fun contextPadFor(span: Int): Int {
+        val base = max(44, min(116, span / 2 + 28))
+        return if (LamaInpainter.isAvailable) max(base, min(256, span)) else base
+    }
+
     fun removeMaskedRegion(
         source: Bitmap,
         maskPointsNorm: List<Pair<Float, Float>>,
@@ -103,7 +109,7 @@ object PatchRemoveEngine {
         val maskMinY = max(0, centerMinY - radius)
         val maskMaxY = min(h - 1, centerMaxY + radius)
         val maskSpan = max(maskMaxX - maskMinX + 1, maskMaxY - maskMinY + 1)
-        val contextPad = max(44, min(116, maskSpan / 2 + 28))
+        val contextPad = contextPadFor(maskSpan)
         val left = max(0, maskMinX - contextPad)
         val top = max(0, maskMinY - contextPad)
         val right = min(w, maskMaxX + contextPad + 1)
@@ -228,7 +234,7 @@ object PatchRemoveEngine {
 
         val holeW = maxX - minX + 1
         val holeH = maxY - minY + 1
-        val pad = max(44, min(116, max(holeW, holeH) / 2 + 28))
+        val pad = contextPadFor(max(holeW, holeH))
         val left = max(0, minX - pad)
         val top = max(0, minY - pad)
         val right = min(w, maxX + pad + 1)
@@ -316,7 +322,7 @@ object PatchRemoveEngine {
 
         val holeW = maxX - minX + 1
         val holeH = maxY - minY + 1
-        val pad = max(44, min(116, max(holeW, holeH) / 2 + 28))
+        val pad = contextPadFor(max(holeW, holeH))
         val rx0 = max(0, minX - pad)
         val ry0 = max(0, minY - pad)
         val rx1 = min(w - 1, maxX + pad)
@@ -476,9 +482,14 @@ object PatchRemoveEngine {
                 }
             }
 
-            // Stage 1: Native Rust PatchMatch + Gradient SSD + Poisson Blending (offline)
-            // Falls back cleanly to pure-Kotlin ContourImagineEngine when libkroma_remove_rs.so isn't packaged.
-            val rustApplied = NativeRustRemoveEngine.inpaintRoi(
+            // Stage 1: LaMa generative fill for anything larger than a speck, otherwise the
+            // native Rust engine, otherwise pure-Kotlin ContourImagineEngine.
+            val lamaApplied = remaining >= 256 &&
+                LamaInpainter.fill(rw, rh, artHole, colR, colG, colB)
+            if (lamaApplied) {
+                for (i in 0 until roiSize) if (artHole[i]) colA[i] = fallbackAInt
+            }
+            val rustApplied = !lamaApplied && NativeRustRemoveEngine.inpaintRoi(
                 rw = rw,
                 rh = rh,
                 holeMask = artHole,
@@ -489,7 +500,9 @@ object PatchRemoveEngine {
                 colA = colA,
                 featherPx = featherPx.coerceIn(1, 8)
             )
-            summaryOverride = if (rustApplied) {
+            summaryOverride = if (lamaApplied) {
+                "AI LaMa"
+            } else if (rustApplied) {
                 NativeRustRemoveEngine.lastEngineTag
             } else {
                 val imagine = ContourImagineEngine.reconstruct(
@@ -505,6 +518,9 @@ object PatchRemoveEngine {
                     enableTexture = true
                 )
                 imagine.summaryTag
+            }
+            if (!lamaApplied && remaining >= 256) {
+                LamaInpainter.lastSkipReason?.let { summaryOverride = "$summaryOverride · $it" }
             }
         } else if (boundary.applied) {
             summaryOverride = if (boundary.hasStroke) "garis panel & tepi lurus" else "tepi panel bersih"
