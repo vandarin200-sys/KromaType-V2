@@ -6,7 +6,8 @@
 //!    Fourier + multi-ring context Residual MLP directly on the ROI's unmasked pixels via Adam + backprop.
 //! 3. Multi-scale coarse-to-fine PatchMatch NNF (color + Sobel gradient structure-aware SSD).
 //! 4. Adaptive neural-structure + PatchMatch-texture fusion.
-//! 5. Local boundary-collar color harmonization + iterative Jacobi Poisson seamless blending.
+//! 5. Lightweight Gaussian blur pass to smooth seams without shifting local color.
+//!    (Poisson blend and color harmonization removed to avoid color drift.)
 
 pub mod local_ai;
 pub mod model_pack;
@@ -521,145 +522,134 @@ fn run_onion_peel_synthesis(
 
 /// Removes any remaining isolated 1-pixel outlier speckle strictly inside the hole
 /// by clamping each channel gently toward its 3x3 median neighborhood.
+#[allow(dead_code)]
 fn despeckle_hole_3x3(img: &mut ImageRgba, hole: &[bool]) {
+    // Disabled: speckle removal blurred fine comic detail.
+    let _ = img;
+    let _ = hole;
+}
+
+// Lightweight Gaussian blur applied strictly inside hole pixels, using only hole neighbors
+// so exterior art is never contaminated and local color is preserved.
+fn gaussian_blur_hole(img: &mut ImageRgba, hole_mask: &[bool], radius: usize) {
     let w = img.width;
     let h = img.height;
-    if w < 3 || h < 3 {
+    let n = w * h;
+    if w < 3 || h < 3 || radius == 0 {
         return;
     }
+    let radius = radius.clamp(1, 6);
+    let sigma = radius as f32 / 1.5;
+    let sigma2 = sigma * sigma;
+    let two_sigma2 = 2.0 * sigma2;
+    let norm: f32 = (0..=radius as i32)
+        .map(|k| (-k as f32 * k as f32 / two_sigma2).exp())
+        .sum::<f32>()
+        * 2.0
+        - 1.0;
+    let weights: Vec<f32> = (0..=radius as i32)
+        .map(|k| (-k as f32 * k as f32 / two_sigma2).exp() / norm)
+        .collect();
+
     let src = img.data.clone();
-    let mut vals = [0.0f32; 9];
-    for y in 1..(h - 1) {
-        for x in 1..(w - 1) {
+    let mut tmp = img.data.clone();
+
+    // Horizontal pass
+    for y in 0..h {
+        for x in 0..w {
             let idx = y * w + x;
-            if !hole[idx] {
+            if !hole_mask[idx] {
                 continue;
             }
             let p = idx * 4;
-            for ch in 0..3 {
-                let mut k = 0usize;
-                for dy in -1..=1isize {
-                    let row = ((y as isize + dy) as usize) * w;
-                    for dx in -1..=1isize {
-                        let nx = (x as isize + dx) as usize;
-                        vals[k] = src[(row + nx) * 4 + ch];
-                        k += 1;
+            let mut r = 0.0f32;
+            let mut g = 0.0f32;
+            let mut b = 0.0f32;
+            let mut w_sum = 0.0f32;
+            for k in 0..=radius as i32 {
+                let wgt = weights[k as usize];
+                // left neighbor
+                let lx = x.wrapping_sub(k as usize);
+                if lx < w {
+                    let li = (y * w + lx) * 4;
+                    r += src[li] * wgt;
+                    g += src[li + 1] * wgt;
+                    b += src[li + 2] * wgt;
+                    w_sum += wgt;
+                }
+                // right neighbor (skip k == 0 to avoid double count)
+                if k > 0 {
+                    let rx = x + k as usize;
+                    if rx < w {
+                        let ri = (y * w + rx) * 4;
+                        r += src[ri] * wgt;
+                        g += src[ri + 1] * wgt;
+                        b += src[ri + 2] * wgt;
+                        w_sum += wgt;
                     }
                 }
-                vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                let med = vals[4];
-                let cur = src[p + ch];
-                if (cur - med).abs() > 0.08 {
-                    img.data[p + ch] = med * 0.78 + cur * 0.22;
-                } else {
-                    img.data[p + ch] = cur * 0.75 + med * 0.25;
-                }
+            }
+            if w_sum > 1e-5 {
+                tmp[p] = r / w_sum;
+                tmp[p + 1] = g / w_sum;
+                tmp[p + 2] = b / w_sum;
             }
         }
     }
-}
 
-/// Harmonizes mean RGB inside the reconstructed hole toward the surrounding unmasked collar.
-fn harmonize_local_color(img: &mut ImageRgba, hole: &[bool], excluded: &[bool]) {
-    let n = img.width * img.height;
-    let (mut r_in, mut g_in, mut b_in, mut n_in) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-    let (mut r_out, mut g_out, mut b_out, mut n_out) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-    for i in 0..n {
-        let p = i * 4;
-        if img.data[p + 3] <= 0.05 {
-            continue;
+    // Vertical pass
+    let src2 = tmp.clone();
+    for y in 0..h {
+        for x in 0..w {
+            let idx = y * w + x;
+            if !hole_mask[idx] {
+                continue;
+            }
+            let p = idx * 4;
+            let mut r = 0.0f32;
+            let mut g = 0.0f32;
+            let mut b = 0.0f32;
+            let mut w_sum = 0.0f32;
+            for k in 0..=radius as i32 {
+                let wgt = weights[k as usize];
+                let ly = y.wrapping_sub(k as usize);
+                if ly < h {
+                    let li = (ly * w + x) * 4;
+                    r += src2[li] * wgt;
+                    g += src2[li + 1] * wgt;
+                    b += src2[li + 2] * wgt;
+                    w_sum += wgt;
+                }
+                if k > 0 {
+                    let ry = y + k as usize;
+                    if ry < h {
+                        let ri = (ry * w + x) * 4;
+                        r += src2[ri] * wgt;
+                        g += src2[ri + 1] * wgt;
+                        b += src2[ri + 2] * wgt;
+                        w_sum += wgt;
+                    }
+                }
+            }
+            if w_sum > 1e-5 {
+                img.data[p] = r / w_sum;
+                img.data[p + 1] = g / w_sum;
+                img.data[p + 2] = b / w_sum;
+            }
         }
-        if hole[i] {
-            r_in += img.data[p] as f64;
-            g_in += img.data[p + 1] as f64;
-            b_in += img.data[p + 2] as f64;
-            n_in += 1.0;
-        } else if !excluded[i] {
-            r_out += img.data[p] as f64;
-            g_out += img.data[p + 1] as f64;
-            b_out += img.data[p + 2] as f64;
-            n_out += 1.0;
-        }
-    }
-    if n_in < 4.0 || n_out < 12.0 {
-        return;
-    }
-    let dr = ((r_out / n_out) - (r_in / n_in)) as f32 * 0.42;
-    let dg = ((g_out / n_out) - (g_in / n_in)) as f32 * 0.42;
-    let db = ((b_out / n_out) - (b_in / n_in)) as f32 * 0.42;
-
-    for i in 0..n {
-        if !hole[i] {
-            continue;
-        }
-        let p = i * 4;
-        img.data[p] = clamp01(img.data[p] + dr);
-        img.data[p + 1] = clamp01(img.data[p + 1] + dg);
-        img.data[p + 2] = clamp01(img.data[p + 2] + db);
     }
 }
 
 /// Stable iterative Jacobi Poisson seamless blend with precomputed guidance Laplacian.
-/// Exterior untouched pixels stay strictly pinned as Dirichlet boundary conditions so the
-/// removed object NEVER leaks back into the hole collar and no ringing/speckles can amplify.
+/// Disabled: Poisson blending caused unwanted color drift on flat cel-shaded art.
+/// Kept as a no-op stub for API compatibility.
+#[allow(dead_code)]
 fn run_poisson_seamless_blend(
-    img: &mut ImageRgba,
-    hole_mask: &[bool],
-    excluded: &[bool],
-    iterations: usize,
+    _img: &mut ImageRgba,
+    _hole_mask: &[bool],
+    _excluded: &[bool],
+    _iterations: usize,
 ) {
-    let w = img.width;
-    let h = img.height;
-    let n = w * h;
-    if w < 3 || h < 3 || iterations == 0 {
-        return;
-    }
-
-    // Precompute damped guidance Laplacian ONCE from the clean synthesized image
-    let mut div_g = vec![0.0f32; n * 3];
-    for y in 1..(h - 1) {
-        for x in 1..(w - 1) {
-            let p = y * w + x;
-            if !hole_mask[p] || excluded[p] {
-                continue;
-            }
-            let ci = p * 4;
-            let li = (p - 1) * 4;
-            let ri = (p + 1) * 4;
-            let ti = (p - w) * 4;
-            let bi = (p + w) * 4;
-            let gi = p * 3;
-            for ch in 0..3 {
-                let lap = 4.0 * img.data[ci + ch]
-                    - (img.data[li + ch] + img.data[ri + ch] + img.data[ti + ch] + img.data[bi + ch]);
-                // Dampen strong synthetic Laplacian slightly so edges blend smoothly without noise growth
-                div_g[gi + ch] = lap.clamp(-0.35, 0.35) * 0.45;
-            }
-        }
-    }
-
-    let mut next = img.data.clone();
-    for _ in 0..iterations {
-        for y in 1..(h - 1) {
-            for x in 1..(w - 1) {
-                let p = y * w + x;
-                if !hole_mask[p] || excluded[p] {
-                    continue;
-                }
-                let ci = p * 4;
-                let li = (p - 1) * 4;
-                let ri = (p + 1) * 4;
-                let ti = (p - w) * 4;
-                let bi = (p + w) * 4;
-                let gi = p * 3;
-                for ch in 0..3 {
-                    let bound = img.data[li + ch] + img.data[ri + ch] + img.data[ti + ch] + img.data[bi + ch];
-                    next[ci + ch] = clamp01(0.25 * (bound + div_g[gi + ch]));
-                }
-            }
-        }
-        std::mem::swap(&mut img.data, &mut next);
-    }
 }
 
 /// Public entry point for pure Rust intelligent offline AI inpainting.
@@ -689,13 +679,13 @@ pub fn inpaint_roi(
 
     if let Some(backend) = optional_neural {
         if backend.is_available() && backend.run_inpaint(img, hole_mask, excluded_donor) {
-            harmonize_local_color(img, hole_mask, excluded_donor);
+            gaussian_blur_hole(img, hole_mask, config.feather_px.clamp(1, 8));
             return backend.name();
         }
     }
 
     if let Some(krm_tag) = model_pack::run_active_model_if_loaded(img, hole_mask, excluded_donor) {
-        harmonize_local_color(img, hole_mask, excluded_donor);
+        gaussian_blur_hole(img, hole_mask, config.feather_px.clamp(1, 8));
         return krm_tag;
     }
 
@@ -721,15 +711,13 @@ pub fn inpaint_roi(
         config.gradient_weight,
     );
 
-    // Stage D: Color harmonization + stable precomputed-guidance Poisson blend + despeckle
-    harmonize_local_color(img, hole_mask, excluded_donor);
-    run_poisson_seamless_blend(img, hole_mask, excluded_donor, config.poisson_iterations);
-    despeckle_hole_3x3(img, hole_mask);
+    // Stage D: Lightweight Gaussian blur to smooth seams without shifting local color.
+    gaussian_blur_hole(img, hole_mask, config.feather_px.clamp(1, 8));
 
     if neural_report.applied {
         "AI Rust · Neural+PatchMatch"
     } else {
-        "AI Rust · PatchMatch & Poisson"
+        "AI Rust · PatchMatch"
     }
 }
 
@@ -765,7 +753,7 @@ mod android_jni {
         env: JNIEnv<'local>,
         _class: JClass<'local>,
     ) -> jstring {
-        env.new_string("KromaRemove Rust v0.2 (Local Neural + PatchMatch + Poisson)")
+        env.new_string("KromaRemove Rust v0.2 (Local Neural + PatchMatch + Gaussian Blur)")
             .expect("failed to allocate JNI string")
             .into_raw()
     }
@@ -938,7 +926,7 @@ mod tests {
 
         let tag = inpaint_roi(&mut img, &hole, &excluded, InpaintConfig::default(), None);
         assert!(
-            tag == "AI Rust · Neural+PatchMatch" || tag == "AI Rust · PatchMatch & Poisson",
+            tag == "AI Rust · Neural+PatchMatch" || tag == "AI Rust · PatchMatch",
             "unexpected tag: {}",
             tag
         );
