@@ -1,7 +1,11 @@
 package com.example.engine.retouch
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -80,73 +84,115 @@ object PatchRemoveEngine {
         if (maskPointsNorm.isEmpty() || source.isRecycled) return RemoveOutput(source, emptyAnalysis)
         val w = source.width
         val h = source.height
-        val mutable = source.copy(Bitmap.Config.ARGB_8888, true)
-        val pixels = IntArray(w * h)
-        mutable.getPixels(pixels, 0, w, 0, 0, w, h)
-
-        val mask = BooleanArray(w * h)
+        val points = maskPointsNorm.filter { it.first.isFinite() && it.second.isFinite() }
+        if (points.isEmpty()) return RemoveOutput(source, emptyAnalysis)
         val radPx = (brushRadiusNorm * min(w, h)).coerceIn(8f, 110f)
         val radSq = radPx * radPx
+        val radius = radPx.toInt()
         val maxLinkDistNorm = max(0.06f, brushRadiusNorm * 2.4f)
+        val centers = points.map { point ->
+            (point.first.coerceIn(0f, 1f) * (w - 1)).toInt() to
+                (point.second.coerceIn(0f, 1f) * (h - 1)).toInt()
+        }
+        val centerMinX = centers.minOf { it.first }
+        val centerMaxX = centers.maxOf { it.first }
+        val centerMinY = centers.minOf { it.second }
+        val centerMaxY = centers.maxOf { it.second }
+        val maskMinX = max(0, centerMinX - radius)
+        val maskMaxX = min(w - 1, centerMaxX + radius)
+        val maskMinY = max(0, centerMinY - radius)
+        val maskMaxY = min(h - 1, centerMaxY + radius)
+        val maskSpan = max(maskMaxX - maskMinX + 1, maskMaxY - maskMinY + 1)
+        val contextPad = max(44, min(116, maskSpan / 2 + 28))
+        val left = max(0, maskMinX - contextPad)
+        val top = max(0, maskMinY - contextPad)
+        val right = min(w, maskMaxX + contextPad + 1)
+        val bottom = min(h, maskMaxY + contextPad + 1)
+        val roiW = right - left
+        val roiH = bottom - top
+        if (roiW <= 0 || roiH <= 0) return RemoveOutput(source, emptyAnalysis)
 
-        var minX = w
-        var minY = h
-        var maxX = 0
-        var maxY = 0
-
+        val mask = BooleanArray(roiW * roiH)
         fun stampDisc(cx: Int, cy: Int) {
-            val rInt = radPx.toInt()
-            val y0 = max(0, cy - rInt)
-            val y1 = min(h - 1, cy + rInt)
-            val x0 = max(0, cx - rInt)
-            val x1 = min(w - 1, cx + rInt)
+            val y0 = max(top, cy - radius)
+            val y1 = min(bottom - 1, cy + radius)
+            val x0 = max(left, cx - radius)
+            val x1 = min(right - 1, cx + radius)
             for (y in y0..y1) {
                 val dy = (y - cy).toFloat()
-                val dySq = dy * dy
-                val rowOff = y * w
+                val rowOff = (y - top) * roiW
                 for (x in x0..x1) {
                     val dx = (x - cx).toFloat()
-                    if (dx * dx + dySq <= radSq) {
-                        mask[rowOff + x] = true
-                        if (x < minX) minX = x
-                        if (x > maxX) maxX = x
-                        if (y < minY) minY = y
-                        if (y > maxY) maxY = y
+                    if (dx * dx + dy * dy <= radSq) {
+                        mask[rowOff + x - left] = true
                     }
                 }
             }
         }
 
-        // Rasterize stroke points + bridge consecutive points in the same swipe
-        var prevPt: Pair<Float, Float>? = null
-        for (pt in maskPointsNorm) {
-            val cx = (pt.first.coerceIn(0f, 1f) * (w - 1)).toInt()
-            val cy = (pt.second.coerceIn(0f, 1f) * (h - 1)).toInt()
-            val prev = prevPt
-            if (prev != null) {
-                val distNorm = hypot(pt.first - prev.first, pt.second - prev.second)
-                if (distNorm > 0.002f && distNorm <= maxLinkDistNorm) {
-                    val px0 = prev.first.coerceIn(0f, 1f) * (w - 1)
-                    val py0 = prev.second.coerceIn(0f, 1f) * (h - 1)
-                    val pxDist = hypot(cx - px0, cy - py0)
-                    val steps = max(1, (pxDist / max(3f, radPx * 0.35f)).toInt())
-                    for (s in 1 until steps) {
-                        val t = s.toFloat() / steps.toFloat()
-                        stampDisc((px0 + (cx - px0) * t).toInt(), (py0 + (cy - py0) * t).toInt())
+        val roiSource = Bitmap.createBitmap(roiW, roiH, Bitmap.Config.ARGB_8888)
+        var roiContext: Bitmap? = null
+        var resultBitmap: Bitmap? = null
+        try {
+            Canvas(roiSource).drawBitmap(source, -left.toFloat(), -top.toFloat(), null)
+            val context = contextReference?.takeIf { !it.isRecycled }
+            if (context != null) {
+                val contextBitmap = Bitmap.createBitmap(roiW, roiH, Bitmap.Config.ARGB_8888)
+                roiContext = contextBitmap
+                val sourceRect = Rect(
+                    (left.toLong() * context.width / w).toInt().coerceIn(0, context.width - 1),
+                    (top.toLong() * context.height / h).toInt().coerceIn(0, context.height - 1),
+                    ((right.toLong() * context.width + w - 1) / w).toInt().coerceIn(1, context.width),
+                    ((bottom.toLong() * context.height + h - 1) / h).toInt().coerceIn(1, context.height)
+                )
+                Canvas(contextBitmap).drawBitmap(
+                    context,
+                    sourceRect,
+                    RectF(0f, 0f, roiW.toFloat(), roiH.toFloat()),
+                    Paint(Paint.FILTER_BITMAP_FLAG)
+                )
+            }
+
+            var prevPt: Pair<Float, Float>? = null
+            for ((index, pt) in points.withIndex()) {
+                val (cx, cy) = centers[index]
+                val prev = prevPt
+                if (prev != null) {
+                    val distNorm = hypot(pt.first - prev.first, pt.second - prev.second)
+                    if (distNorm > 0.002f && distNorm <= maxLinkDistNorm) {
+                        val px0 = prev.first.coerceIn(0f, 1f) * (w - 1)
+                        val py0 = prev.second.coerceIn(0f, 1f) * (h - 1)
+                        val pxDist = hypot(cx - px0, cy - py0)
+                        val steps = max(1, (pxDist / max(3f, radPx * 0.35f)).toInt())
+                        for (s in 1 until steps) {
+                            val t = s.toFloat() / steps.toFloat()
+                            stampDisc(
+                                (px0 + (cx - px0) * t).toInt(),
+                                (py0 + (cy - py0) * t).toInt()
+                            )
+                        }
                     }
                 }
+                stampDisc(cx, cy)
+                prevPt = pt
             }
-            stampDisc(cx, cy)
-            prevPt = pt
+
+            val roiResult = removeMaskArrayInRoi(
+                source = roiSource,
+                mask = mask,
+                featherPx = featherPx,
+                contextReference = roiContext
+            )
+            resultBitmap = roiResult.bitmap
+            val output = source.copy(Bitmap.Config.ARGB_8888, true)
+                ?: error("Unable to allocate the Remove output bitmap.")
+            Canvas(output).drawBitmap(resultBitmap, left.toFloat(), top.toFloat(), null)
+            return RemoveOutput(output, roiResult.analysis)
+        } finally {
+            resultBitmap?.takeIf { it !== roiSource }?.recycle()
+            roiContext?.recycle()
+            roiSource.recycle()
         }
-        if (minX > maxX || minY > maxY) return RemoveOutput(mutable, emptyAnalysis)
-        mutable.recycle()
-        return removeMaskArrayWithReport(
-            source = source,
-            mask = mask,
-            featherPx = featherPx,
-            contextReference = contextReference
-        )
     }
 
     /**
@@ -158,6 +204,88 @@ object PatchRemoveEngine {
         mask: BooleanArray,
         featherPx: Int = 2,
         contextReference: Bitmap? = null
+    ): RemoveOutput {
+        val emptyAnalysis = NeighborAnalysis(1f, 0f, 0f, 0f, 0f, 0f, 0)
+        if (source.isRecycled || mask.size != source.width * source.height) {
+            return RemoveOutput(source, emptyAnalysis)
+        }
+        val w = source.width
+        val h = source.height
+        var minX = w
+        var minY = h
+        var maxX = -1
+        var maxY = -1
+        for (i in mask.indices) {
+            if (!mask[i]) continue
+            val x = i % w
+            val y = i / w
+            minX = min(minX, x)
+            minY = min(minY, y)
+            maxX = max(maxX, x)
+            maxY = max(maxY, y)
+        }
+        if (maxX < minX || maxY < minY) return RemoveOutput(source, emptyAnalysis)
+
+        val holeW = maxX - minX + 1
+        val holeH = maxY - minY + 1
+        val pad = max(44, min(116, max(holeW, holeH) / 2 + 28))
+        val left = max(0, minX - pad)
+        val top = max(0, minY - pad)
+        val right = min(w, maxX + pad + 1)
+        val bottom = min(h, maxY + pad + 1)
+        val roiW = right - left
+        val roiH = bottom - top
+        val roiMask = BooleanArray(roiW * roiH)
+        for (y in top until bottom) {
+            System.arraycopy(mask, y * w + left, roiMask, (y - top) * roiW, roiW)
+        }
+
+        val roiSource = Bitmap.createBitmap(roiW, roiH, Bitmap.Config.ARGB_8888)
+        var roiContext: Bitmap? = null
+        var resultBitmap: Bitmap? = null
+        try {
+            Canvas(roiSource).drawBitmap(source, -left.toFloat(), -top.toFloat(), null)
+            val context = contextReference?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+            if (context != null) {
+                val contextBitmap = Bitmap.createBitmap(roiW, roiH, Bitmap.Config.ARGB_8888)
+                roiContext = contextBitmap
+                val sourceRect = Rect(
+                    (left.toLong() * context.width / w).toInt().coerceIn(0, context.width - 1),
+                    (top.toLong() * context.height / h).toInt().coerceIn(0, context.height - 1),
+                    ((right.toLong() * context.width + w - 1) / w).toInt().coerceIn(1, context.width),
+                    ((bottom.toLong() * context.height + h - 1) / h).toInt().coerceIn(1, context.height)
+                )
+                Canvas(contextBitmap).drawBitmap(
+                    context,
+                    sourceRect,
+                    RectF(0f, 0f, roiW.toFloat(), roiH.toFloat()),
+                    Paint(Paint.FILTER_BITMAP_FLAG)
+                )
+            }
+
+            val roiResult = removeMaskArrayInRoi(
+                source = roiSource,
+                mask = roiMask,
+                featherPx = featherPx,
+                contextReference = roiContext
+            )
+            resultBitmap = roiResult.bitmap
+            val output = source.copy(Bitmap.Config.ARGB_8888, true)
+                ?: error("Unable to allocate the Remove output bitmap.")
+            Canvas(output).drawBitmap(resultBitmap, left.toFloat(), top.toFloat(), null)
+            return RemoveOutput(output, roiResult.analysis)
+        } finally {
+            resultBitmap?.takeIf { it !== roiSource }?.recycle()
+            roiContext?.recycle()
+            roiSource.recycle()
+        }
+    }
+
+    private fun removeMaskArrayInRoi(
+        source: Bitmap,
+        mask: BooleanArray,
+        featherPx: Int,
+        contextReference: Bitmap?
     ): RemoveOutput {
         val emptyAnalysis = NeighborAnalysis(1f, 0f, 0f, 0f, 0f, 0f, 0)
         if (source.isRecycled || mask.size != source.width * source.height) {

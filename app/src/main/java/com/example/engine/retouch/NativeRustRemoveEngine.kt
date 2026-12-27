@@ -35,7 +35,7 @@ object NativeRustRemoveEngine {
             try {
                 nativeLastEngineTag()
             } catch (_: UnsatisfiedLinkError) {
-                "AI Rust · Neural+PatchMatch"
+                "Kotlin Fallback"
             }
         } else {
             "Kotlin Fallback"

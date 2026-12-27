@@ -27,6 +27,39 @@ import org.robolectric.annotation.Config
 class PatchRemoveEngineTest {
 
     @Test
+    fun removeSmallStrokeKeepsFullDocumentAndUnmaskedPixelsUnchanged() {
+        val source = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+        source.eraseColor(Color.rgb(42, 116, 174))
+        for (y in 251..257) {
+            for (x in 251..257) {
+                source.setPixel(x, y, Color.rgb(232, 34, 24))
+            }
+        }
+
+        val output = PatchRemoveEngine.removeMaskedRegionWithReport(
+            source = source,
+            maskPointsNorm = listOf(246f / 511f to 254f / 511f, 262f / 511f to 254f / 511f),
+            brushRadiusNorm = 8f / 512f,
+            featherPx = 2
+        )
+        val result = output.bitmap
+
+        assertEquals(512, result.width)
+        assertEquals(512, result.height)
+        assertEquals(Color.rgb(232, 34, 24), source.getPixel(254, 254))
+        assertEquals(Color.rgb(42, 116, 174), result.getPixel(20, 20))
+        assertTrue(
+            "The selected object should be replaced; got ${Color.red(result.getPixel(254, 254))}, " +
+                "${Color.green(result.getPixel(254, 254))}, ${Color.blue(result.getPixel(254, 254))}; " +
+                "analysis=${output.analysis.sampleCount}/${output.analysis.summaryLabel}",
+            Color.red(result.getPixel(254, 254)) < 120
+        )
+
+        if (result !== source) result.recycle()
+        source.recycle()
+    }
+
+    @Test
     fun removeWatermarkAcrossComicBorder_preservesSharpEdgeAndWhiteGutter() {
         val w = 160
         val h = 120
