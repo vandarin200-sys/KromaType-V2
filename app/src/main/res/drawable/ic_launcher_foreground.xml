@@ -1,8 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/kroma_app_icon_fg"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- soft depth behind the folded K ribbons -->
+    <path
+        android:fillColor="#66000000"
+        android:pathData="M23,23 C23,17 28,12 34,12 L54,12 L54,31 L43,31 C37,31 34,35 34,41 L34,86 L23,86 Z" />
+    <path
+        android:fillColor="#FF00A8FF"
+        android:pathData="M22,20 C22,15 26,11 32,11 L52,11 L52,29 L41,29 C35,29 32,33 32,39 L32,85 L22,85 Z" />
+    <path
+        android:fillColor="#FF1455E8"
+        android:pathData="M32,60 L69,22 C74,17 79,14 85,14 L94,14 L94,30 L57,68 L44,81 L32,94 Z" />
+    <path
+        android:fillColor="#FFB51BFF"
+        android:pathData="M32,88 L72,45 C78,39 84,34 94,29 L94,39 C94,47 89,54 82,59 L47,94 L32,94 Z" />
+    <path
+        android:fillColor="#FFFF2D8A"
+        android:pathData="M47,57 L60,44 L96,80 L96,94 L83,94 C77,94 72,91 68,87 Z" />
+    <path
+        android:fillColor="#FFFF8A24"
+        android:pathData="M60,44 L96,80 L96,94 L83,94 C77,94 72,91 68,87 L47,66 Z" />
+    <!-- crisp inner fold highlights -->
+    <path
+        android:fillColor="#55FFFFFF"
+        android:pathData="M32,20 L48,20 L32,36 Z" />
+    <path
+        android:fillColor="#44FFFFFF"
+        android:pathData="M41,83 L72,50 L78,56 L47,87 Z" />
+</vector>
