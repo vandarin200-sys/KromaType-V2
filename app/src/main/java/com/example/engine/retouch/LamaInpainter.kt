@@ -5,6 +5,8 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.app.ActivityManager
 import android.content.Context
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
 import android.util.Log
 import java.nio.FloatBuffer
 import kotlin.math.ceil
@@ -16,7 +18,9 @@ import kotlin.math.min
  * Offline generative fill with the LaMa model (Apache-2.0, ONNX export by Carve, fixed 512x512).
  *
  * The model is not part of the APK; [LamaModelStore] downloads it on request. Without it
- * (or without enough free memory) [fill] returns false and the Rust engine is used.
+ * (or without enough free memory) [fill] returns false and the Rust engine is used. The
+ * initialized ONNX session is reused between strokes to avoid model-load latency; Android
+ * memory-pressure callbacks release it when the app is hidden or memory is low.
  */
 object LamaInpainter {
     private const val TAG = "LamaInpainter"
@@ -28,6 +32,8 @@ object LamaInpainter {
     @Volatile
     private var appContext: Context? = null
     private var session: OrtSession? = null
+    @Volatile
+    private var memoryCallbacksRegistered = false
 
     /** Why the last [fill] did not use the model, for the status message. */
     @Volatile
@@ -35,8 +41,23 @@ object LamaInpainter {
         private set
 
     fun init(context: Context) {
-        appContext = context.applicationContext
-        LamaModelStore.init(context.applicationContext)
+        val app = context.applicationContext
+        appContext = app
+        LamaModelStore.init(app)
+        if (!memoryCallbacksRegistered) {
+            synchronized(this) {
+                if (!memoryCallbacksRegistered) {
+                    app.registerComponentCallbacks(object : ComponentCallbacks2 {
+                        override fun onTrimMemory(level: Int) {
+                            if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) release()
+                        }
+                        override fun onLowMemory() = release()
+                        override fun onConfigurationChanged(newConfig: Configuration) = Unit
+                    })
+                    memoryCallbacksRegistered = true
+                }
+            }
+        }
     }
 
     val isAvailable: Boolean
@@ -52,7 +73,10 @@ object LamaInpainter {
         session?.let { return it }
         val model = checkNotNull(LamaModelStore.model) { "Model is not installed" }
         val options = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(1, 4))
+            // Use a small CPU pool on mobile; full graph optimization reduces inference overhead.
+            setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
+            setInterOpNumThreads(1)
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         }
         return OrtEnvironment.getEnvironment().createSession(model.path, options).also { session = it }
     }
@@ -147,9 +171,6 @@ object LamaInpainter {
             fail(e)
         } catch (e: UnsatisfiedLinkError) {
             fail(e)
-        } finally {
-            // The session holds hundreds of MB; free it so Android does not kill the app.
-            release()
         }
     }
 
