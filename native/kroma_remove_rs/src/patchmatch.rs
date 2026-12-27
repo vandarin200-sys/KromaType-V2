@@ -1,8 +1,9 @@
 //! Multi-scale PatchMatch completion with patch voting, plus a harmonic fill for
 //! smooth or very thin regions.
 //!
-//! Only pixels inside the hole are ever written. Excluded pixels are never used
-//! as texture sources.
+//! Only pixels inside the hole are ever written. Excluded pixels are never copied
+//! into the hole, but they still count when patches are compared, so an ink line
+//! running along an excluded gutter can be continued.
 
 use crate::{splitmix32, ImageRgba};
 
@@ -26,6 +27,8 @@ struct Level {
     hole: Vec<bool>,
     /// Pixels that must not be copied from (excluded or transparent).
     blocked: Vec<bool>,
+    /// Transparent pixels, which carry no usable color at all.
+    empty: Vec<bool>,
 }
 
 impl Level {
@@ -71,17 +74,27 @@ impl Level {
             px: vec![[0.0; 4]; w * h],
             hole: vec![false; w * h],
             blocked: vec![false; w * h],
+            empty: vec![false; w * h],
         };
         for y in 0..h {
             for x in 0..w {
                 let o = y * w + x;
                 let mut sum = [0.0f32; 4];
                 let mut count = 0.0;
+                let mut context = [0.0f32; 4];
+                let mut context_count = 0.0;
                 for yy in y * 2..(y * 2 + 2).min(self.h) {
                     for xx in x * 2..(x * 2 + 2).min(self.w) {
                         let i = yy * self.w + xx;
                         out.hole[o] |= self.hole[i];
                         out.blocked[o] |= self.blocked[i];
+                        out.empty[o] |= self.empty[i];
+                        if !self.hole[i] && !self.empty[i] {
+                            for c in 0..4 {
+                                context[c] += self.px[i][c];
+                            }
+                            context_count += 1.0;
+                        }
                         if self.known(i) {
                             for c in 0..4 {
                                 sum[c] += self.px[i][c];
@@ -92,6 +105,8 @@ impl Level {
                 }
                 if count > 0.0 {
                     out.px[o] = sum.map(|v| v / count);
+                } else if context_count > 0.0 {
+                    out.px[o] = context.map(|v| v / context_count);
                 }
             }
         }
@@ -338,7 +353,11 @@ fn vote(level: &mut Level, targets: &[usize], nnf: &[usize], dist: &[f32], sharp
                 if !level.hole[i] {
                     continue;
                 }
-                let s = level.px[(nnf[t] as isize + dy * w + dx) as usize];
+                let source = (nnf[t] as isize + dy * w + dx) as usize;
+                if level.blocked[source] {
+                    continue;
+                }
+                let s = level.px[source];
                 for c in 0..4 {
                     acc[i][c] += s[c] * weight;
                 }
@@ -353,15 +372,20 @@ fn vote(level: &mut Level, targets: &[usize], nnf: &[usize], dist: &[f32], sharp
     }
 }
 
-/// Source centers whose whole patch lies inside the image and is known.
+/// Source centers that may be copied and whose patch holds real image content.
 fn valid_sources(level: &Level) -> Vec<bool> {
     let (w, h) = (level.w, level.h);
     let r = HALF as usize;
     let mut valid = vec![false; w * h];
     for y in r..h.saturating_sub(r) {
         for x in r..w.saturating_sub(r) {
-            valid[y * w + x] =
-                (y - r..=y + r).all(|yy| (x - r..=x + r).all(|xx| level.known(yy * w + xx)));
+            valid[y * w + x] = level.known(y * w + x)
+                && (y - r..=y + r).all(|yy| {
+                    (x - r..=x + r).all(|xx| {
+                        let i = yy * w + xx;
+                        !level.hole[i] && !level.empty[i]
+                    })
+                });
         }
     }
     valid
@@ -411,7 +435,7 @@ fn synthesize(base: &Level) -> Option<Level> {
             .map(|(i, d)| {
                 if level.hole[i] {
                     1.3f32.powi(-(d.min(30) as i32))
-                } else if level.blocked[i] {
+                } else if level.empty[i] {
                     0.0
                 } else {
                     1.0
@@ -476,6 +500,9 @@ fn synthesize(base: &Level) -> Option<Level> {
 /// Fills `hole` pixels of `img` in place. Returns `None` if nothing surrounds the hole.
 pub fn fill(img: &mut ImageRgba, hole: &[bool], excluded: &[bool]) -> Option<Method> {
     let (w, h) = (img.width, img.height);
+    let empty: Vec<bool> = (0..w * h)
+        .map(|i| !hole[i] && img.data[i * 4 + 3] <= 0.05)
+        .collect();
     let mut level = Level {
         w,
         h,
@@ -486,8 +513,9 @@ pub fn fill(img: &mut ImageRgba, hole: &[bool], excluded: &[bool]) -> Option<Met
             .collect(),
         hole: hole.to_vec(),
         blocked: (0..w * h)
-            .map(|i| !hole[i] && (excluded[i] || img.data[i * 4 + 3] <= 0.05))
+            .map(|i| empty[i] || (!hole[i] && excluded[i]))
             .collect(),
+        empty,
     };
     let (plane, error) = fit_ring(&level)?;
     let thickness = level.depth().into_iter().max().unwrap_or(0);
@@ -570,6 +598,37 @@ mod tests {
     fn line_art_stays_connected() {
         let (e, _) = error(|_, y| if (46..50).contains(&y) { 0.0 } else { 1.0 });
         assert!(e < 0.05, "error {e}");
+    }
+
+    #[test]
+    fn border_along_excluded_gutter_is_continued() {
+        // Dark art above a slanted ink border and a white, excluded gutter.
+        let edge = |x: usize| 70 - x / 4;
+        let scene = |x: usize, y: usize| {
+            if y >= edge(x) {
+                1.0
+            } else if y + 4 >= edge(x) {
+                0.0
+            } else {
+                0.35
+            }
+        };
+        let mut img = ImageRgba::new(N, N, 1.0);
+        let mut hole = vec![false; N * N];
+        let mut excluded = vec![false; N * N];
+        for i in 0..N * N {
+            let (x, y) = (i % N, i / N);
+            hole[i] = (30..66).contains(&x) && y < edge(x) && y + 24 >= edge(x);
+            excluded[i] = y >= edge(x);
+            let v = if hole[i] { 0.8 } else { scene(x, y) };
+            img.data[i * 4..i * 4 + 3].fill(v);
+        }
+        fill(&mut img, &hole, &excluded).unwrap();
+        let border: Vec<usize> = (0..N * N)
+            .filter(|&i| hole[i] && (i / N) + 3 >= edge(i % N))
+            .collect();
+        let dark = border.iter().filter(|&&i| img.data[i * 4] < 0.2).count();
+        assert!(dark * 10 >= border.len() * 8, "{dark} of {}", border.len());
     }
 
     #[test]
