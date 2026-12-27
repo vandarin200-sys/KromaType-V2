@@ -355,7 +355,7 @@ fn run_onion_peel_synthesis(
     let h_i = h as isize;
     let max_accept_err = 0.045f32;
     let neural_mix = if neural_prior.is_some() {
-        (0.28 + 0.42 * neural_confidence).clamp(0.28, 0.70)
+        (0.12 + 0.18 * neural_confidence).clamp(0.10, 0.30)
     } else {
         0.0
     };
@@ -711,8 +711,9 @@ pub fn inpaint_roi(
         config.gradient_weight,
     );
 
-    // Stage D: Lightweight Gaussian blur to smooth seams without shifting local color.
-    gaussian_blur_hole(img, hole_mask, config.feather_px.clamp(1, 8));
+    // Stage D: Very light Gaussian blur only (radius capped at 2) to smooth seams
+    // without turning the fill into a blur smear. Sharp local color is preserved.
+    gaussian_blur_hole(img, hole_mask, config.feather_px.clamp(1, 2));
 
     if neural_report.applied {
         "AI Rust · Neural+PatchMatch"
