@@ -3897,7 +3897,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val pointsSnapshot = state.removeMaskPoints.toList()
         val radiusNorm = state.removeBrushRadiusNorm
         val lutMap = state.luts.associateBy { it.id }
-        val hasNeighborLayers = doc.layers.size > 1
+        // Avoid an expensive context composite when all sibling layers are hidden or empty.
+        val hasNeighborLayers = doc.layers.any { layer ->
+            layer.id != targetLayer.id && layer.visible && layer.bitmap?.let { !it.isRecycled } == true
+        }
 
         viewModelScope.launch {
             _uiState.update { it.copy(isApplyingRemove = true, hudMessage = null) }
