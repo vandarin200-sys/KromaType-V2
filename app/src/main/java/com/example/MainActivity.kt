@@ -1622,6 +1622,7 @@ private fun KromaStudioScreen(
                 brushColor = state.activeBrushColor,
                 brushMaskMode = state.brushPaintMaskMode,
                 removePointCount = state.removeMaskPoints.size,
+                isApplyingRemove = state.isApplyingRemove,
                 cloneSourceLocked = state.cloneSourceLocked,
                 cloneSettingSource = state.cloneSettingSource,
                 maskRevealMode = state.maskPaintReveal,
