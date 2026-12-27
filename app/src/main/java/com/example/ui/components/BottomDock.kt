@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -138,6 +139,7 @@ fun BottomToolBar(
     brushColor: Int,
     brushMaskMode: Boolean = false,
     removePointCount: Int,
+    isApplyingRemove: Boolean = false,
     cloneSourceLocked: Boolean,
     cloneSettingSource: Boolean = false,
     toneRange: ToneRange = ToneRange.MIDTONES,
@@ -329,9 +331,9 @@ fun BottomToolBar(
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }
 
-            // Active Remove-object stroke commit actions (shown only after strokes are painted)
+            // Remove progress is kept visible in the contextual strip directly above the bottom toolbar.
             !toolPopoverOpen && !colorPickerOpen && !brushPickerOpen && !drawerExpanded &&
-                activeTool == CanvasTool.REMOVE && removePointCount > 0 -> {
+                activeTool == CanvasTool.REMOVE && (removePointCount > 0 || isApplyingRemove) -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -340,11 +342,25 @@ fun BottomToolBar(
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    StudioPillButton("Undo", false, onUndoRemoveStroke, "remove_undo_stroke")
-                    StudioPillButton("Bersih", false, onClearRemove, "remove_clear", destructive = true)
-                    StudioPillButton("Terapkan", true, onApplyRemove, "remove_apply")
+                    if (isApplyingRemove) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(17.dp),
+                            strokeWidth = 2.dp,
+                            color = AccentIvory
+                        )
+                        Text(
+                            text = "Menerapkan penghapusan AI lokal…",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AccentIvory,
+                            maxLines = 1
+                        )
+                    } else {
+                        StudioPillButton("Undo", false, onUndoRemoveStroke, "remove_undo_stroke")
+                        StudioPillButton("Bersih", false, onClearRemove, "remove_clear", destructive = true)
+                        StudioPillButton("Terapkan", true, onApplyRemove, "remove_apply")
+                    }
                 }
                 HorizontalDivider(color = StudioDivider, thickness = 1.dp)
             }
