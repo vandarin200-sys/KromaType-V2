@@ -211,6 +211,7 @@ data class KromaUiState(
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val isRendering: Boolean = false,
+    val isApplyingRemove: Boolean = false,
     val lastRenderMs: Long = 0L,
     val hudMessage: String? = null,
     val loupe: LoupeState = LoupeState(),
@@ -3885,6 +3886,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     fun applyRemoveStroke() {
         val state = _uiState.value
         val doc = state.document ?: return
+        if (state.isApplyingRemove) return
         if (state.removeMaskPoints.isEmpty()) {
             showHud("Oles area yang ingin dihapus terlebih dahulu")
             return
@@ -3898,37 +3900,47 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val hasNeighborLayers = doc.layers.size > 1
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isRendering = true) }
-            pushHistory(doc, "Hapus Objek")
-            val result = withContext(Dispatchers.Default) {
-                val contextBmp = if (hasNeighborLayers) {
-                    CompositorEngine.composite(
-                        doc = doc,
-                        lutCatalog = lutMap,
-                        maxDim = maxOf(srcBmp.width, srcBmp.height).coerceAtMost(adaptiveBudget.maxRemoveContextDim),
-                        showFallbackWireframe = false,
-                        excludedLayerIds = setOf(targetLayer.id),
-                        maxPixels = adaptiveBudget.previewMaxPixelsHq
-                    )
-                } else null
-                val output = com.example.engine.retouch.PatchRemoveEngine.removeMaskedRegionWithReport(
-                    source = srcBmp,
-                    maskPointsNorm = pointsSnapshot,
-                    brushRadiusNorm = radiusNorm,
-                    featherPx = 6,
-                    contextReference = contextBmp
-                )
-                contextBmp?.recycle()
-                output
+            _uiState.update { it.copy(isApplyingRemove = true, hudMessage = null) }
+            try {
+                pushHistory(doc, "Hapus Objek")
+                val result = withContext(Dispatchers.Default) {
+                    val contextBmp = if (hasNeighborLayers) {
+                        CompositorEngine.composite(
+                            doc = doc,
+                            lutCatalog = lutMap,
+                            maxDim = maxOf(srcBmp.width, srcBmp.height).coerceAtMost(adaptiveBudget.maxRemoveContextDim),
+                            showFallbackWireframe = false,
+                            excludedLayerIds = setOf(targetLayer.id),
+                            maxPixels = adaptiveBudget.previewMaxPixelsHq
+                        )
+                    } else null
+                    try {
+                        com.example.engine.retouch.PatchRemoveEngine.removeMaskedRegionWithReport(
+                            source = srcBmp,
+                            maskPointsNorm = pointsSnapshot,
+                            brushRadiusNorm = radiusNorm,
+                            featherPx = 6,
+                            contextReference = contextBmp
+                        )
+                    } finally {
+                        contextBmp?.takeIf { !it.isRecycled }?.recycle()
+                    }
+                }
+                val nextLayers = doc.layers.toMutableList()
+                nextLayers[targetIdx] = targetLayer.copy(bitmap = result.bitmap)
+                val nextDoc = doc.copy(layers = nextLayers)
+                removeStrokeHistory.clear()
+                lastRemoveNorm = null
+                syncDocInState(nextDoc, markDirty = true) {
+                    it.copy(removeMaskPoints = emptyList(), isApplyingRemove = false)
+                }
+                scheduleRender(nextDoc, immediate = true)
+                showHud("Dihapus")
+            } catch (error: Throwable) {
+                showHud("Gagal menghapus objek: ${error.message ?: "kesalahan tidak diketahui"}")
+            } finally {
+                _uiState.update { it.copy(isApplyingRemove = false) }
             }
-            val nextLayers = doc.layers.toMutableList()
-            nextLayers[targetIdx] = targetLayer.copy(bitmap = result.bitmap)
-            val nextDoc = doc.copy(layers = nextLayers)
-            removeStrokeHistory.clear()
-            lastRemoveNorm = null
-            syncDocInState(nextDoc, markDirty = true) { it.copy(removeMaskPoints = emptyList()) }
-            scheduleRender(nextDoc, immediate = true)
-            showHud("Dihapus (${result.analysis.summaryLabel}) · ${targetLayer.name}")
         }
     }
 
